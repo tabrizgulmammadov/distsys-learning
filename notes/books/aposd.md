@@ -45,7 +45,7 @@ tasks faster.
 When developing a new feature, I will separate a module's interface from
 its implementation.
 
-For example, in VMS, services that use the recording storage mechanism
+For example, in a project, services that use the recording storage mechanism
 should not depend on a specific storage implementation (filesystem, SMB,
 etc.). Instead, they should interact through a simple and stable
 interface.
