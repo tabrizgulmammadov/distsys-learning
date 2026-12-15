@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"sync"
+	"time"
 
 	maelstrom "github.com/jepsen-io/maelstrom/demo/go"
 )
@@ -11,7 +12,6 @@ import (
 type broadcastRequestBody struct {
 	Type    string `json:"type"`
 	Message int    `json:"message"`
-	MsgID   int    `json:"msg_id,omitempty"`
 }
 
 type broadcastResponseBody struct {
@@ -34,6 +34,26 @@ type topologyRequestBody struct {
 
 type topologyResponseBody struct {
 	Type string `json:"type"`
+}
+
+// forward sends value to dest until dest acks it, so a partition only delays delivery.
+func forward(node *maelstrom.Node, dest string, value int) {
+	for {
+		// Buffered: a late ack from an earlier attempt must not block the callback forever.
+		acked := make(chan struct{}, 1)
+		err := node.RPC(dest, broadcastRequestBody{Type: "broadcast", Message: value}, func(maelstrom.Message) error {
+			acked <- struct{}{}
+			return nil
+		})
+		if err != nil {
+			log.Printf("forward %d to %s: %v", value, dest, err)
+		}
+		select {
+		case <-acked:
+			return
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 func main() {
@@ -60,15 +80,8 @@ func main() {
 				if dest == msg.Src {
 					continue
 				}
-				if err := node.Send(dest, broadcastRequestBody{Type: "broadcast", Message: req.Message}); err != nil {
-					return err
-				}
+				go forward(node, dest, req.Message)
 			}
-		}
-
-		// A Send from a node has no msg_id:
-		if req.MsgID == 0 {
-			return nil
 		}
 
 		return node.Reply(msg, broadcastResponseBody{
