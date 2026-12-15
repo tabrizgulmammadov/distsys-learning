@@ -11,6 +11,7 @@ import (
 type broadcastRequestBody struct {
 	Type    string `json:"type"`
 	Message int    `json:"message"`
+	MsgID   int    `json:"msg_id,omitempty"`
 }
 
 type broadcastResponseBody struct {
@@ -38,7 +39,8 @@ type topologyResponseBody struct {
 func main() {
 	node := maelstrom.NewNode()
 
-	var messages []int
+	messages := map[int]struct{}{}
+	var neighbors []string
 	var rwLock sync.RWMutex
 
 	node.Handle("broadcast", func(msg maelstrom.Message) error {
@@ -48,8 +50,26 @@ func main() {
 		}
 
 		rwLock.Lock()
-		messages = append(messages, req.Message)
+		_, seen := messages[req.Message]
+		messages[req.Message] = struct{}{}
+		targets := neighbors
 		rwLock.Unlock()
+
+		if !seen {
+			for _, dest := range targets {
+				if dest == msg.Src {
+					continue
+				}
+				if err := node.Send(dest, broadcastRequestBody{Type: "broadcast", Message: req.Message}); err != nil {
+					return err
+				}
+			}
+		}
+
+		// A Send from a node has no msg_id:
+		if req.MsgID == 0 {
+			return nil
+		}
 
 		return node.Reply(msg, broadcastResponseBody{
 			Type: "broadcast_ok",
@@ -63,8 +83,10 @@ func main() {
 		}
 
 		rwLock.RLock()
-		messagesCopy := make([]int, len(messages))
-		copy(messagesCopy, messages)
+		messagesCopy := make([]int, 0, len(messages))
+		for m := range messages {
+			messagesCopy = append(messagesCopy, m)
+		}
 		rwLock.RUnlock()
 
 		return node.Reply(msg, readResponseBody{
@@ -78,6 +100,10 @@ func main() {
 		if err := json.Unmarshal(msg.Body, &req); err != nil {
 			return maelstrom.NewRPCError(maelstrom.MalformedRequest, err.Error())
 		}
+
+		rwLock.Lock()
+		neighbors = req.Topology[node.ID()]
+		rwLock.Unlock()
 
 		return node.Reply(msg, topologyResponseBody{
 			Type: "topology_ok",
